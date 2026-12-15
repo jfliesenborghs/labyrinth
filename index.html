@@ -126,6 +126,14 @@ body{height:100vh;height:100dvh;min-height:0}
  .expanded-pad,body.focus-board .expanded-pad{display:grid}
  .pad{grid-template-columns:repeat(3,34px);grid-template-rows:repeat(2,25px)}
 }
+
+.board-head{position:relative}
+.timer{display:flex;align-items:center;gap:7px;border:1px solid #665136;background:#2c2419;border-radius:8px;padding:4px 8px;color:#f5c27a;white-space:nowrap}
+.timer span{font-size:10px;text-transform:uppercase;letter-spacing:.07em}
+.timer b{font:700 15px/1.1 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+.time-track{position:absolute;bottom:0;left:0;right:0;height:2px;background:#383328}
+#timeBar{height:100%;width:0;background:#f5ae50}
+@media(max-width:600px){.board-head .status{display:none}.timer span{display:none}.timer{padding:4px 6px}.head-tools{gap:4px}.timer b{font-size:13px}}
 </style>
 </head>
 <body>
@@ -138,7 +146,7 @@ body{height:100vh;height:100dvh;min-height:0}
 <main class="layout">
 <div>
 <section class="panel board-panel">
-<div class="board-head"><strong class="board-title">La carte du labyrinthe</strong><span id="miniStats" class="mini-stats"></span><div class="head-tools"><span class="status" id="status">En attente</span><button class="small" id="expand" aria-pressed="false">⛶ Agrandir</button></div></div>
+<div class="board-head"><strong class="board-title">La carte du labyrinthe</strong><span id="miniStats" class="mini-stats"></span><div class="head-tools"><div class="timer" role="timer" aria-live="off"><span id="timerLabel">Aperçu</span><b id="timerValue">00:08.0</b></div><span class="status" id="status">En attente</span><button class="small" id="expand" aria-pressed="false">⛶ Agrandir</button></div><div class="time-track" aria-hidden="true"><div id="timeBar"></div></div></div>
 <div class="board-wrap">
 <canvas id="maze" width="1200" height="940" aria-label="Labyrinthe de jeu"></canvas>
 <div class="veil" id="veil"><div class="dialog" role="dialog" aria-modal="false" aria-labelledby="dialogTitle">
@@ -180,6 +188,8 @@ let previewLeft=0,previewTotal=0,flashLeft=0,hitCell=null,afterFlash='play',soun
 const sprite=new Image(),heroCtx=$('heroSprite').getContext('2d');
 const FRAME_W=210,FRAME_H=350,ATLAS_COLS=8,FRAME_COUNT=56,FRAME_MS=60;
 let spriteFrame=0;
+const PREVIEW_SWEEP=2.2,HIT_HOLD=.78,HIT_SWEEP=1.4;
+let levelElapsed=0,fadeAnnounced=false,sweepLayer=null,sweepCtx=null,clockStamp='';
 function paintSprite(target,x,y,w,h){
  if(!sprite.complete||!sprite.naturalWidth)return;
  const sx=(spriteFrame%ATLAS_COLS)*FRAME_W,sy=Math.floor(spriteFrame/ATLAS_COLS)*FRAME_H;
@@ -214,10 +224,27 @@ function beep(freq=440,duration=.08){
  }catch(e){}
 }
 function lifeIcon(on){return '<svg class="life'+(on?'':' off')+'" viewBox="0 0 24 26" aria-hidden="true"><path fill="currentColor" d="M12 5c-1-2 0-4 3-5l1 2c-2 1-3 2-3 4 4-2 9 1 10 7 1 7-4 12-11 12S1 21 1 14 6 4 12 5Z"/><path fill="#292318" d="m5 11 5 2-3 2Zm14 0-5 2 3 2ZM6 18l4 2 2-2 2 2 4-2c-2 5-10 5-12 0Z"/></svg>'}
+function previewSweepSeconds(){return Math.min(PREVIEW_SWEEP,previewTotal*.7)}
+function formatClock(seconds,up=false){
+ const tenths=Math.max(0,up?Math.ceil(seconds*10-1e-6):Math.floor(seconds*10));
+ const minutes=Math.floor(tenths/600),secs=Math.floor(tenths/10)%60;
+ return String(minutes).padStart(2,'0')+':'+String(secs).padStart(2,'0')+'.'+tenths%10;
+}
+function updateClock(){
+ const state=phase==='paused'?pausedFrom:phase;
+ let label='Temps de jeu',value=levelElapsed,down=false,ratio=0;
+ if(state==='ready'){label='Aperçu';value=config().seconds;down=true;ratio=1}
+ else if(state==='preview'){label='Aperçu';value=previewLeft;down=true;ratio=previewLeft/previewTotal}
+ else if(state==='hit'){label='Collision';value=flashLeft;down=true;ratio=flashLeft/(HIT_HOLD+HIT_SWEEP)}
+ const display=formatClock(value,down),key=label+'|'+display;
+ if(key!==clockStamp){$('timerLabel').textContent=label;$('timerValue').textContent=display;clockStamp=key}
+ $('timeBar').style.width=(100*Math.max(0,Math.min(1,ratio)))+'%';
+}
 function update(){
  const c=config();$('miniStats').textContent='Niv. '+String(level).padStart(2,'0')+' · '+lives+'/'+c.chances+' chances';$('level').textContent=String(level).padStart(2,'0');$('duration').textContent=Number(c.seconds.toFixed(1))+' s';$('hits').textContent=hits;
  $('lifeLabel').textContent='Chances restantes · '+lives+'/'+c.chances;
  $('lives').innerHTML=Array.from({length:c.chances},(_,i)=>lifeIcon(i<lives)).join('');
+ updateClock();
  const names={ready:'En attente',preview:'Mémorisation',play:'Exploration',hit:'Collision',paused:'En pause',won:'Niveau terminé',lost:'Partie terminée'};
  $('status').textContent=names[phase];
  $('pause').disabled=!['preview','play','hit','paused'].includes(phase);
@@ -231,11 +258,11 @@ function dialog(title,body,button,action){
 function closeDialog(){$('veil').hidden=true}
 function hint(t){$('hint').textContent=t}
 function beginLevel(){
- generate();lives=config().chances;previewLeft=previewTotal;phase='preview';held=null;moveAt=0;closeDialog();hint('Mémorisez les couloirs et la sortie verte.');update();draw();beep(540);
+ generate();lives=config().chances;previewLeft=previewTotal;levelElapsed=0;fadeAnnounced=false;phase='preview';held=null;moveAt=0;closeDialog();hint('Mémorisez les couloirs et la sortie verte.');update();draw();beep(540);
 }
 function start(){level=1;hits=0;beginLevel()}
 function ready(){
- level=1;hits=0;lives=config().chances;generate();phase='ready';previewLeft=0;held=null;
+ level=1;hits=0;lives=config().chances;levelElapsed=0;fadeAnnounced=false;generate();phase='ready';previewLeft=0;held=null;
  hint('La carte attend votre départ.');
  dialog('Prêt à entrer ?','La carte apparaîtra quelques secondes. Guidez ensuite le Veilleur jusqu’à la sortie verte.','Commencer la partie',start);update();draw();
 }
@@ -250,7 +277,7 @@ function attempt(dir){
  if(phase!=='play')return;
  const [dx,dy]=dirs[dir],nx=px+dx,ny=py+dy;
  if(!grid[ny]||grid[ny][nx]!==0){
-  lives--;hits++;hitCell=[nx,ny];flashLeft=.78;afterFlash=lives>0?'play':'lost';phase='hit';held=null;
+  lives--;hits++;hitCell=[nx,ny];flashLeft=HIT_HOLD+HIT_SWEEP;afterFlash=lives>0?'play':'lost';phase='hit';held=null;
   hint('Mur touché ! Une chance perdue.');beep(135,.23);update();draw();return;
  }
  px=nx;py=ny;beep(340,.035);
@@ -372,19 +399,36 @@ function buildTerrain(){
  w.strokeStyle='#b39660';w.lineWidth=2;w.strokeRect(ox,oy,cols*s,rows*s);
  terrain={floor,walls};terrainGrid=grid;
 }
+function drawSweep(progress){
+ if(progress<=0){ctx.drawImage(terrain.walls,0,0);return}
+ if(progress>=1)return;
+ if(!sweepLayer){[sweepLayer,sweepCtx]=makeLayer()}
+ const f=sweepCtx,feather=tile*1.5,edge=ox+cols*tile-(cols*tile+feather)*progress;
+ f.clearRect(0,0,W,H);f.globalCompositeOperation='source-over';f.drawImage(terrain.walls,0,0);
+ const mask=f.createLinearGradient(edge,0,edge+feather,0);
+ mask.addColorStop(0,'rgba(255,255,255,1)');mask.addColorStop(1,'rgba(255,255,255,0)');
+ f.globalCompositeOperation='destination-in';f.fillStyle=mask;f.fillRect(0,0,W,H);
+ f.globalCompositeOperation='source-over';ctx.drawImage(sweepLayer,0,0);
+}
+function wallSweep(){
+ const state=phase==='paused'?pausedFrom:phase;
+ if(state==='preview')return Math.max(0,Math.min(1,1-previewLeft/previewSweepSeconds()));
+ if(state==='hit')return lives>0?Math.max(0,Math.min(1,1-flashLeft/HIT_SWEEP)):0;
+ return 0;
+}
 function draw(){
  if(!grid.length)return;
  if(!terrain||terrainGrid!==grid)buildTerrain();
  ctx.clearRect(0,0,W,H);ctx.drawImage(terrain.floor,0,0);
  const visible=['ready','preview','hit','won','lost'].includes(phase)||(phase==='paused'&&['preview','hit'].includes(pausedFrom));
- if(visible)ctx.drawImage(terrain.walls,0,0);
+ if(visible)drawSweep(wallSweep());
  function center(x,y){return [ox+(x+.5)*tile,oy+(y+.5)*tile]}
  const [gx,gy]=center(goalX,goalY);
  ctx.save();ctx.shadowColor='#9ce1b0';ctx.shadowBlur=22;
  roundRect(gx-tile*.31,gy-tile*.37,tile*.62,tile*.74,tile*.12,'#719c79');ctx.restore();
  ctx.strokeStyle='#c2f0be';ctx.lineWidth=Math.max(1.5,tile*.055);
  ctx.strokeRect(gx-tile*.18,gy-tile*.25,tile*.36,tile*.5);
- if(phase==='hit'&&hitCell){
+ if(phase==='hit'&&hitCell&&flashLeft>HIT_SWEEP){
   const [hx,hy]=center(...hitCell);ctx.save();ctx.shadowBlur=25;ctx.shadowColor='#ff743b';
   roundRect(hx-tile*.46,hy-tile*.46,tile*.92,tile*.92,4,'#e57538');ctx.restore();
  }
@@ -399,16 +443,25 @@ function draw(){
 }
 
 function tick(t){
- const dt=lastTime?Math.min((t-lastTime)/1000,.1):0;lastTime=t;
+ const dt=lastTime?Math.max(0,Math.min((t-lastTime)/1000,.1)):0;lastTime=t;
  const nextFrame=Math.floor(t/FRAME_MS)%FRAME_COUNT;
  if(nextFrame!==spriteFrame){spriteFrame=nextFrame;paintHero();draw()}
  if(phase==='preview'){
   previewLeft=Math.max(0,previewLeft-dt);
-  hint('Aperçu · '+previewLeft.toFixed(1)+' s');$('bar').style.width=(100*previewLeft/previewTotal)+'%';
+  if(!fadeAnnounced&&previewLeft<=previewSweepSeconds()){
+   fadeAnnounced=true;hint('Les murs s’effacent de droite à gauche.');
+  }
+  if(previewLeft<=previewSweepSeconds())draw();
   if(previewLeft<=0){phase='play';hint('Murs masqués. Retrouvez la sortie verte.');update();draw();beep(280)}
  }else if(phase==='hit'){
-  flashLeft-=dt;if(flashLeft<=0)finishFlash();
- }else if(phase==='play'&&held&&t>=moveAt){const d=held;moveAt=t+135;attempt(d)}
+  flashLeft=Math.max(0,flashLeft-dt);
+  if(flashLeft<=HIT_SWEEP&&lives>0)draw();
+  if(flashLeft<=0)finishFlash();
+ }else if(phase==='play'){
+  levelElapsed+=dt;
+  if(held&&t>=moveAt){const d=held;moveAt=t+135;attempt(d)}
+ }
+ updateClock();
  requestAnimationFrame(tick);
 }
 function toggleExpand(force){
